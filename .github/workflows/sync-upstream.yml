@@ -2,7 +2,8 @@ name: sync-upstream
 
 # Daily diff against anthropics/claude-plugins-official.
 # For each plugin in plugins/<name>/, compare .upstream-sha against
-# upstream HEAD and open a PR with the diff if drift detected.
+# upstream HEAD. When drift is detected, open a PR with the upstream
+# changes for graded review. We do NOT auto-merge.
 
 on:
   schedule:
@@ -13,18 +14,131 @@ permissions:
   contents: write
   pull-requests: write
 
+env:
+  UPSTREAM_REPO: anthropics/claude-plugins-official
+
 jobs:
   detect-drift:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout overlay
         uses: actions/checkout@v6
-      - name: Detect upstream drift per plugin
+        with:
+          fetch-depth: 0
+
+      - name: Get upstream HEAD SHA
+        id: upstream
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Iterate plugins/<name>/ dirs; if .upstream-sha lags upstream HEAD,
-          # emit a diff and prepare a PR branch. Implementation deferred to
-          # OPLUG3.sync PR — this scaffold-PR just declares the workflow.
-          echo "TODO(OPLUG3.sync): implement per-plugin drift detection"
-          echo "Reference: scripts/monolith/03-sync-mirrors.sh in opensubagents/opensubagents"
+          UPSTREAM_SHA=$(gh api repos/$UPSTREAM_REPO/commits/main --jq '.sha')
+          echo "sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "Upstream HEAD: $UPSTREAM_SHA"
+
+      - name: Detect drift per plugin
+        id: drift
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          # For each plugin, compare its .upstream-sha against upstream HEAD.
+          # If different, fetch upstream's plugin tree, diff against local,
+          # and record which plugins drifted. Output is consumed by the next
+          # step which opens a PR per drifted plugin.
+          drifted=()
+          for dir in plugins/*/; do
+            name=$(basename "$dir")
+            sha_file="$dir/.upstream-sha"
+            [ -f "$sha_file" ] || { echo "skip $name (no .upstream-sha)"; continue; }
+            local_sha=$(cat "$sha_file")
+            if [ "$local_sha" = "$UPSTREAM_SHA" ]; then
+              echo "ok $name (pinned to $local_sha)"
+              continue
+            fi
+            # Verify the plugin actually changed upstream (not just main moved)
+            changed=$(gh api "repos/$UPSTREAM_REPO/compare/${local_sha}...${UPSTREAM_SHA}" \
+              --jq ".files[] | select(.filename | startswith(\"plugins/$name/\")) | .filename" \
+              | head -1)
+            if [ -z "$changed" ]; then
+              echo "no-change $name (main moved but $name unchanged); fast-forwarding pin"
+              echo "$UPSTREAM_SHA" > "$sha_file"
+              drifted+=("$name:fast-forward")
+              continue
+            fi
+            echo "DRIFT $name (local=$local_sha upstream=$UPSTREAM_SHA)"
+            drifted+=("$name:content")
+          done
+          printf '%s\n' "${drifted[@]}" > /tmp/drifted.txt
+          echo "drifted_count=${#drifted[@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Open sync PR if drift detected
+        if: steps.drift.outputs.drifted_count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          BRANCH="sync/upstream-${UPSTREAM_SHA:0:7}-$(date -u +%Y%m%d)"
+          git config user.email "noreply@anthropic.com"
+          git config user.name "sync-upstream-bot"
+          git checkout -b "$BRANCH"
+
+          # Fast-forward fast-forward-only entries (pure SHA bump, no content change)
+          ff_only=()
+          content_drift=()
+          while IFS= read -r entry; do
+            [ -z "$entry" ] && continue
+            name="${entry%:*}"
+            kind="${entry#*:}"
+            case "$kind" in
+              fast-forward) ff_only+=("$name") ;;
+              content)      content_drift+=("$name") ;;
+            esac
+          done < /tmp/drifted.txt
+
+          # Stage fast-forward .upstream-sha bumps
+          for name in "${ff_only[@]}"; do
+            git add "plugins/$name/.upstream-sha"
+          done
+
+          # For content-drift plugins, fetch upstream tree and rsync into place.
+          # Each plugin gets its own commit so the diff is auditable.
+          tmp=$(mktemp -d)
+          gh api repos/$UPSTREAM_REPO/tarball/$UPSTREAM_SHA > "$tmp/upstream.tar.gz"
+          mkdir -p "$tmp/up"
+          tar -xzf "$tmp/upstream.tar.gz" -C "$tmp/up" --strip-components=1
+          for name in "${content_drift[@]}"; do
+            src="$tmp/up/plugins/$name"
+            [ -d "$src" ] || { echo "warn: $name not in upstream tarball"; continue; }
+            rm -rf "plugins/$name"
+            cp -R "$src" "plugins/$name"
+            echo "$UPSTREAM_SHA" > "plugins/$name/.upstream-sha"
+            git add "plugins/$name"
+            git commit -m "sync($name): upstream@${UPSTREAM_SHA:0:7} (drift content)" || true
+          done
+
+          if [ ${#ff_only[@]} -gt 0 ]; then
+            git commit -m "sync(pins): fast-forward .upstream-sha for ${ff_only[*]}" || true
+          fi
+
+          git push origin "$BRANCH" || { echo "nothing to push"; exit 0; }
+
+          content_list="none"
+          ff_list="none"
+          [ ${#content_drift[@]} -gt 0 ] && content_list="${content_drift[*]}"
+          [ ${#ff_only[@]} -gt 0 ] && ff_list="${ff_only[*]}"
+
+          body_file=$(mktemp)
+          {
+            echo "Automated sync from \`$UPSTREAM_REPO@$UPSTREAM_SHA\`."
+            echo ""
+            echo "**Content drift (${#content_drift[@]}):** $content_list"
+            echo "**Fast-forward pin (${#ff_only[@]}):** $ff_list"
+            echo ""
+            echo "Review each commit individually. Do NOT merge without checking that downstream consumers (\`subagentceo/knowledge-engineering\` \`.claude/plugins.json\`) still resolve."
+          } > "$body_file"
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "sync: upstream@${UPSTREAM_SHA:0:7} (${#content_drift[@]} content, ${#ff_only[@]} pin-only)" \
+            --body-file "$body_file"
