@@ -10,7 +10,19 @@
   "upstream": {
     "source": "anthropics/claude-plugins-official",
     "policy": "import-and-modify",
-    "sync_workflow": ".github/workflows/sync-upstream.yml"
+    "sync_workflow": ".github/workflows/sync-upstream.yml",
+    "pinned_at": "3449c10cd1f254c2529a4a7e96a094ef118a00a5"
   },
-  "plugins": []
+  "plugins": [
+    { "name": "code-review", "path": "plugins/code-review", "category": "pr-ci-automation" },
+    { "name": "pr-review-toolkit", "path": "plugins/pr-review-toolkit", "category": "pr-ci-automation" },
+    { "name": "code-simplifier", "path": "plugins/code-simplifier", "category": "pr-ci-automation" },
+    { "name": "commit-commands", "path": "plugins/commit-commands", "category": "authoring" },
+    { "name": "feature-dev", "path": "plugins/feature-dev", "category": "authoring" },
+    { "name": "github", "path": "plugins/github", "category": "monitoring" },
+    { "name": "plugin-dev", "path": "plugins/plugin-dev", "category": "builder" },
+    { "name": "mcp-server-dev", "path": "plugins/mcp-server-dev", "category": "builder" },
+    { "name": "skill-creator", "path": "plugins/skill-creator", "category": "builder" },
+    { "name": "session-report", "path": "plugins/session-report", "category": "monitoring", "shape": "bare-skill" }
+  ]
 }
