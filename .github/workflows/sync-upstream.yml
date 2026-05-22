@@ -1,0 +1,30 @@
+name: sync-upstream
+
+# Daily diff against anthropics/claude-plugins-official.
+# For each plugin in plugins/<name>/, compare .upstream-sha against
+# upstream HEAD and open a PR with the diff if drift detected.
+
+on:
+  schedule:
+    - cron: "17 7 * * *"   # 07:17 UTC daily; off-the-hour to avoid scheduler stampede
+  workflow_dispatch:        # manual trigger for testing
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  detect-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout overlay
+        uses: actions/checkout@v6
+      - name: Detect upstream drift per plugin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Iterate plugins/<name>/ dirs; if .upstream-sha lags upstream HEAD,
+          # emit a diff and prepare a PR branch. Implementation deferred to
+          # OPLUG3.sync PR — this scaffold-PR just declares the workflow.
+          echo "TODO(OPLUG3.sync): implement per-plugin drift detection"
+          echo "Reference: scripts/monolith/03-sync-mirrors.sh in opensubagents/opensubagents"

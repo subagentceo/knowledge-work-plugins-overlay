@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schemas.anthropic.com/claude-plugin-marketplace.schema.json",
+  "name": "subagentceo-overlay",
+  "displayName": "subagentceo knowledge-work-plugins overlay",
+  "description": "Overlay marketplace: forks of anthropics/claude-plugins-official with subagentceo modifications.",
+  "owner": {
+    "name": "subagentceo",
+    "url": "https://github.com/subagentceo"
+  },
+  "upstream": {
+    "source": "anthropics/claude-plugins-official",
+    "policy": "import-and-modify",
+    "sync_workflow": ".github/workflows/sync-upstream.yml"
+  },
+  "plugins": []
+}
